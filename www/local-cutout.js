@@ -1,5 +1,5 @@
 // Detects background connected to the frame on a mostly uniform backdrop.
-function simpleBackdropMask({width, height, data}) {
+function simpleBackdropMask({width, height, data}, careful=false) {
  const size=width*height;
  if(width<3||height<3)return null;
  const edges=[];
@@ -31,12 +31,12 @@ function simpleBackdropMask({width, height, data}) {
    const offset=pixel*4;
    const light=(data[offset]+data[offset+1]+data[offset+2])/3;
    // Protect bright foreground that differs only slightly from a white backdrop.
-   return distance(reference,pixel)<(light>165?28:53);
+   return distance(reference,pixel)<(light>165?(careful?8:28):(careful?28:53));
   }
   const offset=pixel*4;
   const x=data[offset]-data[offset+1],y=data[offset+2]-data[offset+1];
   const length=Math.hypot(x,y);
-  return length>12&&x*u+y*v>length*referenceLength*.83;
+  return length>12&&x*u+y*v>length*referenceLength*(careful?.94:.83)&&(!careful||distance(reference,pixel)<54);
  };
  const background=new Uint8Array(size), queue=new Uint32Array(size);
  let tail=0;
@@ -58,6 +58,7 @@ function simpleBackdropMask({width, height, data}) {
  // does not survive alongside the garment.
  const seen=new Uint8Array(size);
  let largestStart=-1,largestSize=0;
+ const candidates=[];
  function component(start,keep){
   let end=0;
   function add(pixel){
@@ -79,11 +80,44 @@ function simpleBackdropMask({width, height, data}) {
  for(let pixel=0;pixel<size;pixel++){
   if(background[pixel]||seen[pixel])continue;
   const area=component(pixel,false);
+  if(careful&&area>=size*.008)candidates.push({pixel,area});
   if(area>largestSize){largestSize=area;largestStart=pixel;}
  }
  if(largestSize<size*.04)return null;
  seen.fill(0);
  component(largestStart,true);
+ if(careful)for(const candidate of candidates){
+  if(candidate.pixel!==largestStart&&candidate.area>=largestSize*.18)component(candidate.pixel,true);
+ }
  for(let pixel=0;pixel<size;pixel++)background[pixel]=seen[pixel]===2?0:1;
  return background;
+}
+
+// Follow smooth neutral cast shadows out from an existing bright backdrop.
+// Require a dark textile sample and retain strong gradients at the true fabric edge.
+function clearBackdropShadow(image,background){
+ const {width,height,data}=image,size=width*height;
+ let cloth=0,dark=0,backgroundSamples=0,bright=0;
+ const light=i=>(data[4*i]+2*data[4*i+1]+data[4*i+2])/4;
+ for(let i=0;i<size;i+=3){
+  if(background[i]){backgroundSamples++;if(light(i)>202)bright++;}
+  else{cloth++;if(light(i)<135)dark++;}
+ }
+ if(!cloth||dark/cloth<.57||!backgroundSamples||bright/backgroundSamples<.75)return 0;
+ const queue=new Uint32Array(size);let tail=0,added=0;
+ function expand(from,to){
+  if(background[to])return;
+  const lum=light(to),j=to*4,r=data[j],g=data[j+1],b=data[j+2];
+  if(lum<116||Math.max(r,g,b)-Math.min(r,g,b)>32||Math.abs(light(from)-lum)>13)return;
+  background[to]=1;queue[tail++]=to;added++;
+ }
+ function neighbors(i){
+  if(i%width)expand(i,i-1);
+  if(i%width<width-1)expand(i,i+1);
+  if(i>=width)expand(i,i-width);
+  if(i<size-width)expand(i,i+width);
+ }
+ for(let i=0;i<size;i++)if(background[i]&&light(i)>154)neighbors(i);
+ for(let head=0;head<tail;head++)neighbors(queue[head]);
+ return added;
 }
